@@ -1653,7 +1653,54 @@ EspState.RenderGuiFrozen = function(entry, bx, by, bw, bh, fadeAlpha, cfg)
     if g.LookLine and g.LookLine.Visible then g.LookLine.Visible = false end
     if g.Tracer and g.Tracer.Visible then g.Tracer.Visible = false; g.TracerOutline.Visible = false end
     if g.Skeleton then for i = 1, #g.Skeleton do if g.Skeleton[i].Visible then g.Skeleton[i].Visible = false end end end
+        if not getFlag("ESPDeathFade", true) or not getFlag("ESPEnabled", true) then
+            removeHighlight(entry); hideDrawings(entry); hideArrows(entry)
+        end
+    end))
 end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+pcall(function() rayParams.RespectCanCollide = true end)
+
+local function isCharacterVisible(camera, character, targetPart, fallbackPart)
+    if not getFlag("ESPVisibleCheck", true) then return true end
+    local rp = EspState.RayParams; local exclude = EspState.ExcludeList
+    exclude[1] = character; exclude[2] = (LocalPlayer and LocalPlayer.Character) or nil; exclude[3] = nil
+    rp.FilterDescendantsInstances = exclude
+    local origin = camera.CFrame.Position
+    for attempt = 1, 2 do
+        local checkPart = (attempt == 1) and targetPart or fallbackPart
+        if not checkPart then break end
+        local direction = checkPart.Position - origin
+        local result = Workspace:Raycast(origin, direction, rp)
+        if result == nil then exclude[3] = nil; return true end
+        if result.Instance and result.Instance.Transparency >= 0.9 then
+            exclude[3] = result.Instance; rp.FilterDescendantsInstances = exclude
+            local result2 = Workspace:Raycast(origin, direction, rp)
+            exclude[3] = nil; rp.FilterDescendantsInstances = exclude
+            if result2 == nil then return true end
+        end
+    end
+    return false
+end
+
+local function getHealthColor(ratio)
+    if ratio ~= ratio then ratio = 0 end
+    ratio = math.clamp(ratio, 0, 1)
+    if ratio > 0.5 then return Color3.fromRGB(235, 200, 65):Lerp(Color3.fromRGB(115, 220, 100), (ratio - 0.5) * 2) end
+    return Color3.fromRGB(215, 50, 50):Lerp(Color3.fromRGB(235, 200, 65), ratio * 2)
+end
+
+local BODY_PART_NAMES = {
+    ["Head"] = true, ["Torso"] = true, ["UpperTorso"] = true, ["LowerTorso"] = true,
+    ["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true,
+    ["LeftUpperArm"] = true, ["LeftLowerArm"] = true, ["LeftHand"] = true,
+    ["RightUpperArm"] = true, ["RightLowerArm"] = true, ["RightHand"] = true,
+    ["LeftUpperLeg"] = true, ["LeftLowerLeg"] = true, ["LeftFoot"] = true,
+    ["RightUpperLeg"] = true, ["RightLowerLeg"] = true, ["RightFoot"] = true,
+}
 
 EspState.RenderGuiMain = function(entry, character, cache, head, bx, by, bw, bh, fillH, fillW, activeBoxColor, hpColor, fadeAlpha, cfg)
     local g = EspState.EnsureGuiEsp(entry)
