@@ -1715,3 +1715,884 @@ function Library:RegisterSettingsWidget(data)
         Callback = cb,
     })
 end
+----------------------------------------------------------------------------- Patch flat Tab toggles
+
+do
+    local origAddTab = Library.CreateWindow
+    -- Tab:AddToggle etc. are created inside CreateWindow; we wrap them after creation
+    -- by patching the methods on the returned Tab object via a post-hook.
+    -- Simpler: patch the prototype by wrapping Library._currentWindow's tabs.
+    -- We do it lazily: the first call to a tab method patches it.
+    local patched = setmetatable({}, { __mode = "k" })
+    local function patchTab(tab)
+        if patched[tab] then return end
+        patched[tab] = true
+        local origToggle = tab.AddToggle
+        local origSlider = tab.AddSlider
+        local origDropdown = tab.AddDropdown
+        local origButton = tab.AddButton
+        local origLabel = tab.AddLabel
+        if origToggle then
+            tab.AddToggle = function(self, o)
+                local ctrl = origToggle(self, o)
+                ctrl.AddKeybind = Library._patchControl and function(t, kb) 
+                    local c = { _frame = ctrl._frame, _flag = ctrl._flag, _type = "toggle" }
+                    return Library._patchControl(c)
+                end or ctrl.AddKeybind
+                ctrl.AddColorpicker = function(self2, cpo)
+                    return self._patchColorpicker and self._patchColorpicker(ctrl, cpo)
+                end
+                -- re-wire: use the Section-style helpers we know work
+                ctrl.AddKeybind = function(self2, kb)
+                    kb = kb or {}
+                    local flag = kb.Flag or kb.Name or ctrl._flag or "Keybind"
+                    local key, mode, toggled = kb.Default or Enum.KeyCode.Unknown, kb.Mode or "Toggle", kb.DefaultToggled == true
+                    local parent = ctrl._frame
+                    if not parent then return end
+                    local btn = _create("TextButton", {
+                        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -60, 0.5, 0),
+                        Size = UDim2.fromOffset(48, 20), Text = "[...]", AutoButtonColor = false, Parent = parent,
+                        Font = I.MEDIUM, TextSize = 11,
+                    }, { _corner(I.RADIUS.Control) })
+                    _style(btn, function(t)
+                        return { BackgroundColor3 = t.control, BackgroundTransparency = _alpha(t.controlA, 0.3), TextColor3 = t.text }
+                    end)
+                    local conn
+                    _connect(btn.Activated, function()
+                        btn.Text = "[press]"
+                        if conn then conn:Disconnect() end
+                        conn = UserInputService.InputBegan:Connect(function(input)
+                            if input.UserInputType == Enum.UserInputType.Keyboard then
+                                key = input.KeyCode
+                                btn.Text = "[" .. key.Name .. "]"
+                                Library.Flags[flag] = { Key = tostring(key), Mode = mode, Toggled = toggled }
+                                conn:Disconnect()
+                            end
+                        end)
+                    end)
+                    Library.Flags[flag] = { Key = tostring(key), Mode = mode, Toggled = toggled }
+                    makeFlagsSetter(flag, function(v)
+                        if type(v) == "table" then
+                            if v.Key then key = v.Key end
+                            if v.Mode then mode = v.Mode end
+                            if v.Toggled ~= nil then toggled = v.Toggled end
+                        end
+                        Library.Flags[flag] = { Key = tostring(key), Mode = mode, Toggled = toggled }
+                    end)
+                    return { _flag = flag, Set = function() end }
+                end
+                ctrl.AddColorpicker = function(self2, cpo)
+                    cpo = cpo or {}
+                    local flag = cpo.Flag or cpo.Name or ctrl._flag or "Color"
+                    local valueColor, valueAlpha = cpo.Default or Color3.fromRGB(255, 255, 255), cpo.Alpha or 0
+                    local parent = ctrl._frame
+                    if not parent then return end
+                    local swatch = _create("TextButton", {
+                        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+                        Size = UDim2.fromOffset(22, 14), Text = "", AutoButtonColor = false, Parent = parent,
+                    }, { _corner(I.RADIUS.Control) })
+                    _style(swatch, function(t)
+                        return { BackgroundColor3 = valueColor, BackgroundTransparency = valueAlpha }
+                    end)
+                    _stroke(swatch, 0.6)
+                    _connect(swatch.Activated, function()
+                        valueColor = Color3.fromRGB(math.random(0, 255), math.random(0, 255), math.random(0, 255))
+                        _render(swatch, 0.2)
+                        Library.Flags[flag] = { Color = valueColor, Alpha = valueAlpha, HexValue = "#" .. valueColor:ToHex(), Transparency = 1 - valueAlpha }
+                        _fire(cpo.Callback, valueColor, valueAlpha)
+                    end)
+                    Library.Flags[flag] = { Color = valueColor, Alpha = valueAlpha, HexValue = "#" .. valueColor:ToHex(), Transparency = 1 - valueAlpha }
+                    makeFlagsSetter(flag, function(v, a)
+                        if typeof(v) == "Color3" then valueColor = v end
+                        if typeof(v) == "string" then pcall(function() valueColor = Color3.fromHex(v) end) end
+                        if a ~= nil then valueAlpha = a end
+                        _render(swatch, 0.2)
+                        Library.Flags[flag] = { Color = valueColor, Alpha = valueAlpha, HexValue = "#" .. valueColor:ToHex(), Transparency = 1 - valueAlpha }
+                        _fire(cpo.Callback, valueColor, valueAlpha)
+                    end)
+                    return { _flag = flag }
+                end
+                return ctrl
+            end
+        end
+        if origLabel then
+            tab.AddLabel = function(self, o)
+                local ctrl = origLabel(self, o)
+                ctrl.AddColorpicker = function(self2, cpo)
+                    cpo = cpo or {}
+                    local flag = cpo.Flag or cpo.Name or (o.Name or "Color")
+                    local valueColor, valueAlpha = cpo.Default or Color3.fromRGB(255, 255, 255), cpo.Alpha or 0
+                    local swatch = _create("TextButton", {
+                        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+                        Size = UDim2.fromOffset(22, 14), Text = "", AutoButtonColor = false, Parent = ctrl._frame,
+                    }, { _corner(I.RADIUS.Control) })
+                    _style(swatch, function(t)
+                        return { BackgroundColor3 = valueColor, BackgroundTransparency = valueAlpha }
+                    end)
+                    _stroke(swatch, 0.6)
+                    _connect(swatch.Activated, function()
+                        valueColor = Color3.fromRGB(math.random(0, 255), math.random(0, 255), math.random(0, 255))
+                        _render(swatch, 0.2)
+                        Library.Flags[flag] = { Color = valueColor, Alpha = valueAlpha }
+                        _fire(cpo.Callback, valueColor, valueAlpha)
+                    end)
+                    Library.Flags[flag] = { Color = valueColor, Alpha = valueAlpha }
+                    makeFlagsSetter(flag, function(v, a)
+                        if typeof(v) == "Color3" then valueColor = v end
+                        if a ~= nil then valueAlpha = a end
+                        _render(swatch, 0.2)
+                        Library.Flags[flag] = { Color = valueColor, Alpha = valueAlpha }
+                        _fire(cpo.Callback, valueColor, valueAlpha)
+                    end)
+                    return { _flag = flag }
+                end
+                return ctrl
+            end
+        end
+    end
+    -- Hook into CreateWindow by wrapping the returned window's AddTab
+    local origCreateWindow = Library.CreateWindow
+    Library.CreateWindow = function(self, options)
+        local W = origCreateWindow(self, options)
+        local origAddTab = W.AddTab
+        W.AddTab = function(win, info)
+            local tab = origAddTab(win, info)
+            patchTab(tab)
+            return tab
+        end
+        return W
+    end
+end
+
+----------------------------------------------------------------------------- Settings Page
+
+function Library:CreateSettingsPage(window)
+    window = window or self._currentWindow
+    if not window then return end
+    if window._settingsPage then return window._settingsPage end
+
+    local tab = window:AddTab({ Name = "Settings", Icon = "⚙" })
+    window._settingsPage = tab
+
+    local sub = Library:AddSubPage(tab, { Name = "Menu" })
+    local themeSec = Library:AddSection(sub, { Name = "Appearance", Side = 1 })
+    local menuSec = Library:AddSection(sub, { Name = "Menu", Side = 2 })
+    local overlaySec = Library:AddSection(sub, { Name = "Overlays", Side = 2 })
+
+    themeSec:AddDropdown({
+        Name = "Theme",
+        Flag = "UITheme",
+        Options = self.Themes,
+        Default = self.ThemeName,
+        Callback = function(v) self:SetTheme(v) end,
+    })
+    themeSec:AddSlider({
+        Name = "Glass Transparency",
+        Flag = "UIGlassTransparency",
+        Min = 0, Max = 1, Default = self.GlassTransparency, Decimals = 2,
+        Callback = function(v) self:SetGlassTransparency(v) end,
+    })
+    themeSec:AddToggle({
+        Name = "Background Blur (Frosted Glass)",
+        Flag = "UIBlur",
+        Default = self.BlurEnabled,
+        Callback = function(v) self:SetBlur(v) end,
+    })
+
+    -- Menu keybind
+    local kbLbl = menuSec:AddLabel({ Name = "Menu Key" })
+    kbLbl:AddKeybind({
+        Flag = "UIBind",
+        Default = self.MenuKeybind,
+        Mode = "Toggle",
+        Callback = function(v) end,
+    })
+    -- keep Library.MenuKeybind in sync
+    self.SetFlags["UIBind"] = function(v)
+        if type(v) == "table" and v.Key then
+            pcall(function()
+                local code = v.Key:match("KeyCode%.(%w+)") or v.Key:match("UserInputType%.(%w+)")
+                if code and Enum.KeyCode[code] then
+                    window:SetToggleKey(Enum.KeyCode[code])
+                end
+            end)
+        end
+    end
+
+    -- Configs
+    local cfgSub = Library:AddSubPage(tab, { Name = "Configs" })
+    local cfgSec = Library:AddSection(cfgSub, { Name = "Configs", Side = 1 })
+    local cfgName = ""
+    local cfgSelected = nil
+
+    local cfgDropdown = cfgSec:AddDropdown({
+        Name = "Saved",
+        Flag = "ConfigsDropdown",
+        Options = self:ListConfigs(),
+        Default = "",
+        Callback = function(v) cfgSelected = v end,
+    })
+    cfgSec:AddTextbox({
+        Name = "Config name",
+        Flag = "ConfigName",
+        Placeholder = "config name...",
+        Callback = function(v) cfgName = v end,
+    })
+    cfgSec:AddButton({ Name = "Load", Callback = function()
+        if not cfgSelected or cfgSelected == "" then self:Notify("No config selected", 3, _theme().accent) return end
+        local ok, err = self:LoadConfig(cfgSelected)
+        self:Notify(ok and ("Loaded " .. cfgSelected) or ("Load failed: " .. tostring(err)), 3, _theme().accent)
+    end })
+    cfgSec:AddButton({ Name = "Save", Callback = function()
+        if not cfgSelected or cfgSelected == "" then self:Notify("No config selected", 3, _theme().accent) return end
+        local ok, err = self:SaveConfig(cfgSelected)
+        self:Notify(ok and ("Saved " .. cfgSelected) or ("Save failed: " .. tostring(err)), 3, _theme().accent)
+    end })
+    cfgSec:AddButton({ Name = "Create", Callback = function()
+        local ok, err = self:SaveConfig(cfgName)
+        if ok then
+            cfgDropdown:Set(cfgName, true)
+            cfgSelected = cfgName
+            self:Notify("Created " .. cfgName, 3, _theme().accent)
+        else
+            self:Notify("Create failed: " .. tostring(err), 3, _theme().accent)
+        end
+    end })
+    cfgSec:AddButton({ Name = "Delete", Callback = function()
+        if not cfgSelected or cfgSelected == "" then return end
+        self:OpenConfirmDialog({
+            Title = "Delete config",
+            Message = string.format('Delete "%s"?', cfgSelected),
+            ConfirmText = "Delete", CancelText = "Cancel",
+            Callback = function(confirmed)
+                if confirmed then
+                    self:DeleteConfig(cfgSelected)
+                    self:Notify("Deleted " .. cfgSelected, 3, _theme().accent)
+                end
+            end,
+        })
+    end })
+
+    -- Overlay widget toggles
+    for _, w in ipairs(self.SettingsWidgets) do
+        overlaySec:AddToggle({
+            Name = w.Name,
+            Flag = w.Flag,
+            Default = w.Default,
+            Callback = w.Callback,
+        })
+    end
+
+    menuSec:AddButton({ Name = "Unload", Callback = function() self:Destroy() end })
+
+    return tab
+end
+
+----------------------------------------------------------------------------- Overlay widgets
+
+local function makeOverlayFrame(props)
+    local f = _create("Frame", props)
+    f.Active = true
+    local dragInput, dragStart, startPos
+    _connect(f.InputBegan, function(input)
+        if _isPress(input) then
+            dragInput, dragStart, startPos = input, input.Position, f.Position
+        end
+    end)
+    _connect(UserInputService.InputChanged, function(input)
+        if dragInput and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            f.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    _connect(UserInputService.InputEnded, function(input)
+        if _isPress(input) then dragInput = nil end
+    end)
+    return f
+end
+
+function Library:CreateWatermark(info)
+    info = info or {}
+    local Wm = { Visible = true }
+    local gui = self._gui
+    if not gui then return Wm end
+
+    local frame = makeOverlayFrame({
+        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 20),
+        Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.15,
+        ZIndex = 200, Parent = gui,
+    }, _corner(I.RADIUS.Card))
+    _stroke(frame, 0.6)
+    local accent = _create("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = _theme().accent, Parent = frame })
+    local lbl = _label(frame, info.Name or "LumenUI", {
+        Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), TextSize = 12,
+    })
+
+    local baseText = info.Name or "LumenUI"
+    local dynProvider = nil
+    local fpsTick, fpsCount, fpsShown = tick(), 0, 0
+    local dynTick = 0
+
+    _connect(RunService.RenderStepped, function()
+        if not frame.Visible then return end
+        local now = tick()
+        fpsCount += 1
+        if now - fpsTick >= 1 then
+            fpsShown = fpsCount
+            fpsCount = 0
+            fpsTick = now
+        end
+        if now - dynTick >= 0.25 then
+            dynTick = now
+            if dynProvider then
+                lbl.Text = tostring(dynProvider(fpsShown) or baseText)
+            else
+                lbl.Text = string.format("%s | %d fps | %s", baseText, fpsShown, os.date("%H:%M:%S"))
+            end
+        end
+    end)
+
+    function Wm:SetVisibility(v) Wm.Visible = v; frame.Visible = v end
+    function Wm:SetText(t) baseText = tostring(t) end
+    function Wm:SetName(t) baseText = tostring(t) end
+    function Wm:SetDynamicTextProvider(fn) dynProvider = fn end
+    function Wm:Center() frame.Position = UDim2.new(0.5, 0, 0, 20) end
+    Wm._frame = frame
+    Wm.Items = { Watermark = { Instance = frame } }
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Wm
+end
+
+function Library:CreateKeybindList(info)
+    info = info or {}
+    local KbList = { Visible = true, _entries = {} }
+    local gui = self._gui
+    if not gui then return KbList end
+
+    local frame = makeOverlayFrame({
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0),
+        Size = UDim2.fromOffset(0, 0), AutomaticSize = Enum.AutomaticSize.XY,
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.15,
+        ZIndex = 200, Parent = gui,
+    }, _corner(I.RADIUS.Card))
+    _stroke(frame, 0.6)
+    local title = _label(frame, info.Name or "Keybinds", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.new(0, 200, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local list = _create("Frame", {
+        Position = UDim2.fromOffset(10, 24), Size = UDim2.new(1, -20, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1, Parent = frame,
+    }, { _create("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
+
+    function KbList:Add(key, name, mode)
+        local entry = {}
+        local row = _create("TextLabel", {
+            BackgroundTransparency = 1, Size = UDim2.fromOffset(200, 14),
+            Text = string.format("[%s] %s (%s)", key or "...", name or "", mode or ""),
+            Font = I.MEDIUM, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            TextColor3 = _theme().text, Parent = list, Visible = false,
+        })
+        entry._row = row
+        function entry:Set(k, n, m)
+            row.Text = string.format("[%s] %s (%s)", k or "...", n or "", m or "")
+        end
+        function entry:SetStatus(on) row.Visible = on == true end
+        function entry:SetVis(on) if not on then row.Visible = false end end
+        return entry
+    end
+    function KbList:SetVisibility(v) KbList.Visible = v; frame.Visible = v end
+    function KbList:SetText(t) title.Text = tostring(t) end
+    function KbList:Center() frame.Position = UDim2.new(0, 10, 0.5, 0) end
+    KbList.Items = { KeybindList = { Instance = frame }, Content = { Instance = list } }
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return KbList
+end
+
+function Library:CreateESPPreview(info)
+    info = info or {}
+    local Preview = { Player = nil, Visible = true, _renderObjs = {}, _conns = {} }
+    local gui = self._gui
+    if not gui then return Preview end
+
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(860, 430), Size = UDim2.fromOffset(258, 334),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local accent = _create("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = _theme().accent, Parent = frame })
+    local title = _label(frame, info.Name or "Preview", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local bg = _create("Frame", {
+        Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -40),
+        BackgroundColor3 = _theme().card, BackgroundTransparency = 0.2, ZIndex = 151, Parent = frame,
+    }, _corner(I.RADIUS.Card))
+    local vp = _create("ViewportFrame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Parent = bg,
+    })
+
+    local cam = Instance.new("Camera")
+    vp.CurrentCamera = cam
+    cam.CameraType = Enum.CameraType.Track
+    cam.CFrame = CFrame.new(0, 2.5, -8.5) * CFrame.Angles(0, math.pi, 0)
+
+    Preview.WindowFrame = frame
+    Preview.Background = bg
+    Preview.Viewport = vp
+    Preview.Camera = cam
+
+    local lastModel = nil
+    function Preview:BuildFromModel(model)
+        lastModel = model
+        Preview.Player = model
+        if not model then return end
+        local modelClone = model:Clone()
+        modelClone.Parent = vp
+        for _, d in ipairs(modelClone:GetDescendants()) do
+            if d:IsA("BasePart") then
+                d.Anchored = true
+                d.CanCollide = false
+            elseif d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Sound") then
+                d:Destroy()
+            end
+        end
+        local root = modelClone:FindFirstChild("HumanoidRootPart") or modelClone.PrimaryPart
+        if root then
+            cam.CFrame = CFrame.new(root.Position + Vector3.new(0, 0.5, 8), root.Position)
+        end
+    end
+    function Preview:GetViewmodel() return vp:FindFirstChildOfClass("Model") end
+    function Preview:SetVisibility(v) Preview.Visible = v; frame.Visible = v end
+    function Preview:SetText(t) title.Text = tostring(t) end
+    function Preview:Center() frame.Position = UDim2.fromOffset(860, 430) end
+
+    local localChar = Players.LocalPlayer.Character
+    if localChar then
+        task.spawn(function() Preview:BuildFromModel(localChar) end)
+    end
+    extConnect(Players.LocalPlayer.CharacterAdded, function(c)
+        task.wait(0.2)
+        Preview:BuildFromModel(c)
+    end)
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Preview
+end
+
+function Library:CreateRadar(info)
+    info = info or {}
+    local Radar = { Visible = true, Range = 250, Entries = {} }
+    local gui = self._gui
+    if not gui then return Radar end
+
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(860, 132), Size = UDim2.fromOffset(220, 262),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local title = _label(frame, info.Name or "Radar", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local bounds = _create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -6),
+        Size = UDim2.new(1, -20, 1, -64), BackgroundColor3 = _theme().card,
+        BackgroundTransparency = 0.3, ClipsDescendants = true, Parent = frame,
+    }, _corner(I.RADIUS.Card))
+    _stroke(bounds, 0.5)
+    local dot = _create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(6, 6), BackgroundColor3 = _theme().accent, Parent = bounds,
+    }, { _corner(I.RADIUS.Pill) })
+    local footer = _label(frame, "0 contacts | 250 studs", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -8), Size = UDim2.new(1, -20, 0, 14), TextSize = 11,
+    }, "sub")
+
+    function Radar:Upsert(key, data)
+        if not self.Entries[key] then
+            local d = _create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(4, 4),
+                BackgroundColor3 = _theme().accent, Parent = bounds,
+            }, { _corner(I.RADIUS.Pill) })
+            self.Entries[key] = d
+        end
+        local d = self.Entries[key]
+        if data and typeof(data.Position) == "Vector2" then
+            d.Position = UDim2.fromOffset(data.Position.X, data.Position.Y)
+        end
+        if data and typeof(data.Visible) == "boolean" then d.Visible = data.Visible end
+        if data and typeof(data.Size) == "number" then d.Size = UDim2.fromOffset(data.Size, data.Size) end
+    end
+    function Radar:Remove(key)
+        if self.Entries[key] then self.Entries[key]:Destroy(); self.Entries[key] = nil end
+    end
+    function Radar:Clear()
+        for k, v in pairs(self.Entries) do pcall(function() v:Destroy() end); self.Entries[k] = nil end
+    end
+    function Radar:SetVisibility(v) Radar.Visible = v; frame.Visible = v end
+    function Radar:SetRange(v) Radar.Range = v; footer.Text = string.format("%d contacts | %d studs", 0, math.floor(v)) end
+    function Radar:SetFooter(t) footer.Text = tostring(t) end
+    function Radar:SetText(t) title.Text = tostring(t) end
+    function Radar:Center() frame.Position = UDim2.fromOffset(860, 132) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Radar
+end
+
+function Library:CreatePlayerlist(info)
+    info = info or {}
+    local Playerlist = { Visible = false, Players = {}, Selected = nil, Callback = (info.Callback or function() end) }
+    local gui = self._gui
+    if not gui then return Playerlist end
+
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(828, 99), Size = UDim2.fromOffset(461, 403),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui, Visible = false,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local title = _label(frame, info.Name or "Players", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local bg = _create("Frame", {
+        Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -80),
+        BackgroundColor3 = _theme().card, BackgroundTransparency = 0.2, Parent = frame,
+    }, _corner(I.RADIUS.Card))
+    local holder = _create("ScrollingFrame", {
+        Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -12),
+        BackgroundTransparency = 1, ScrollBarThickness = 2, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = bg,
+    }, { _create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }) })
+
+    function Playerlist:Add(player)
+        if self.Players[player.Name] then return self.Players[player.Name] end
+        local entry = { Name = player.Name, Player = player, IsSelected = false }
+        local btn = _create("TextButton", {
+            Size = UDim2.new(1, 0, 0, 22), Text = player.DisplayName ~= "" and (player.DisplayName .. " (" .. player.Name .. ")") or player.Name,
+            Font = I.MEDIUM, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            BackgroundColor3 = _theme().control, BackgroundTransparency = 0.5, AutoButtonColor = false,
+            TextColor3 = _theme().text, Parent = holder,
+        }, { _corner(I.RADIUS.Control) })
+        _connect(btn.Activated, function()
+            if self.Selected and self.Selected ~= entry then
+                self.Selected.IsSelected = false
+                self.Selected._btn.TextColor3 = _theme().text
+            end
+            entry.IsSelected = not entry.IsSelected
+            self.Selected = entry.IsSelected and entry or nil
+            btn.TextColor3 = entry.IsSelected and _theme().accent or _theme().text
+            _fire(self.Callback, self.Selected)
+        end)
+        entry._btn = btn
+        function entry:Set() end
+        function entry:ToggleState() end
+        self.Players[player.Name] = entry
+        return entry
+    end
+    function Playerlist:Remove(player)
+        local e = self.Players[player.Name]
+        if e then
+            if e._btn and e._btn.Parent then e._btn:Destroy() end
+            self.Players[player.Name] = nil
+        end
+    end
+    function Playerlist:SetVisibility(v) Playerlist.Visible = v; frame.Visible = v end
+    function Playerlist:SetText(t) title.Text = tostring(t) end
+    function Playerlist:Center() frame.Position = UDim2.fromOffset(828, 99) end
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= Players.LocalPlayer then Playerlist:Add(p) end
+    end
+    extConnect(Players.PlayerAdded, function(p) Playerlist:Add(p) end)
+    extConnect(Players.PlayerRemoving, function(p) Playerlist:Remove(p) end)
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Playerlist
+end
+
+function Library:CreateModeratorList(info)
+    info = info or {}
+    local Mod = { Entries = {}, Visible = true }
+    local gui = self._gui
+    if not gui then return Mod end
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(860, 410), Size = UDim2.fromOffset(228, 170),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local title = _label(frame, info.Name or "Moderators", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local holder = _create("ScrollingFrame", {
+        Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -40),
+        BackgroundTransparency = 1, ScrollBarThickness = 1, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = frame,
+    }, { _create("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
+    local empty = _label(frame, "No moderators detected", { Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 0, 14), TextSize = 11 }, "sub")
+
+    function Mod:Add(name, reason)
+        if self.Entries[name] then self.Entries[name]:Set(reason); return self.Entries[name] end
+        local row = _create("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, Parent = holder })
+        _label(row, name, { Position = UDim2.fromOffset(2, 0), Size = UDim2.new(1, -4, 0, 12), TextSize = 11 })
+        local reasonLbl = _label(row, reason or "", { Position = UDim2.fromOffset(2, 12), Size = UDim2.new(1, -4, 0, 12), TextSize = 10 }, "sub")
+        local entry = { _row = row }
+        function entry:Set(r) reasonLbl.Text = r end
+        function entry:Remove() self.Entries[name] = nil; row:Destroy() end
+        self.Entries[name] = entry
+        empty.Visible = false
+        return entry
+    end
+    function Mod:Remove(name)
+        if self.Entries[name] then self.Entries[name]:Remove() end
+    end
+    function Mod:Clear() for k in pairs(self.Entries) do self:Remove(k) end; empty.Visible = true end
+    function Mod:SetVisibility(v) Mod.Visible = v; frame.Visible = v end
+    function Mod:SetText(t) title.Text = tostring(t) end
+    function Mod:Center() frame.Position = UDim2.fromOffset(860, 410) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Mod
+end
+
+function Library:CreateConsoleLogger(info)
+    info = info or {}
+    local Logger = { Visible = true, Callback = info.Callback or function() end }
+    local gui = self._gui
+    if not gui then return Logger end
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(860, 132), Size = UDim2.fromOffset(474, 262),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local title = _label(frame, info.Name or "Console", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local holder = _create("ScrollingFrame", {
+        Position = UDim2.fromOffset(10, 30), Size = UDim2.new(1, -20, 1, -82),
+        BackgroundColor3 = _theme().card, BackgroundTransparency = 0.2, ScrollBarThickness = 1,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = frame,
+    }, { _create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
+    local inputBg = _create("Frame", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -10), Size = UDim2.new(1, -20, 0, 18),
+        BackgroundColor3 = _theme().control, BackgroundTransparency = 0.3, Parent = frame,
+    }, { _corner(I.RADIUS.Control) })
+    local input = _create("TextBox", {
+        Size = UDim2.new(1, -12, 0, 16), Position = UDim2.fromOffset(6, 1), BackgroundTransparency = 1,
+        PlaceholderText = "type command and press enter", PlaceholderColor3 = _theme().sub,
+        Text = "", TextColor3 = _theme().text, Font = I.MEDIUM, TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, Parent = inputBg,
+    })
+    _connect(input.FocusLost, function(enter)
+        if enter and input.Text ~= "" then
+            local t = input.Text
+            input.Text = ""
+            _fire(Logger.Callback, t, Logger)
+        end
+    end)
+
+    local function addLine(text, color)
+        local lbl = _label(holder, tostring(text or ""), { Size = UDim2.new(1, -4, 0, 14), TextSize = 11 })
+        lbl.TextColor3 = color
+        return lbl
+    end
+    function Logger:AddError(t) return addLine(t, Color3.fromRGB(255, 90, 90)) end
+    function Logger:AddWarning(t) return addLine(t, Color3.fromRGB(255, 222, 32)) end
+    function Logger:AddOutput(t) return addLine(t, _theme().text) end
+    function Logger:Clear() for _, c in ipairs(holder:GetChildren()) do if c:IsA("TextLabel") then c:Destroy() end end end
+    function Logger:SetVisibility(v) Logger.Visible = v; frame.Visible = v end
+    function Logger:SetText(t) title.Text = tostring(t) end
+    function Logger:SetCommandCallback(cb) Logger.Callback = cb or function() end end
+    function Logger:Center() frame.Position = UDim2.fromOffset(860, 132) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Logger
+end
+
+function Library:CreateChargeShotWidget(info)
+    info = info or {}
+    local W = { Visible = false, Minimum = 1, Maximum = 30 }
+    local gui = self._gui
+    if not gui then return W end
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(40, 82), Size = UDim2.fromOffset(176, 44),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui, Visible = false,
+    }, _corner(I.RADIUS.Card))
+    _stroke(frame, 0.6)
+    local title = _label(frame, info.Name or "Charge Shot", {
+        Position = UDim2.fromOffset(9, 6), Size = UDim2.new(0, 120, 0, 14), TextSize = 11, Font = I.BOLD,
+    })
+    local value = _label(frame, "x1", {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -9, 6), Size = UDim2.fromOffset(32, 14),
+        TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right,
+    })
+    local bar = _create("Frame", {
+        Position = UDim2.fromOffset(10, 26), Size = UDim2.fromOffset(154, 8),
+        BackgroundColor3 = _theme().control, BackgroundTransparency = 0.3, Parent = frame,
+    }, _corner(I.RADIUS.Pill) })
+    local fill = _create("Frame", {
+        Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(255, 60, 60), Parent = bar,
+    }, _corner(I.RADIUS.Pill) })
+
+    function W:SetVisibility(v) W.Visible = v; frame.Visible = v end
+    function W:SetText(t) title.Text = tostring(t) end
+    function W:SetRange(minV, maxV) W.Minimum = tonumber(minV) or 1; W.Maximum = math.max(tonumber(maxV) or 30, W.Minimum) end
+    function W:SetValue(v)
+        local sv = math.clamp(tonumber(v) or W.Minimum, W.Minimum, W.Maximum)
+        local a = W.Maximum > W.Minimum and ((sv - W.Minimum) / (W.Maximum - W.Minimum)) or 1
+        fill.Size = UDim2.new(a, 0, 1, 0)
+        value.Text = ("x%d"):format(math.floor(sv + 0.5))
+    end
+    function W:SetAlpha(a)
+        local sa = math.clamp(tonumber(a) or 0, 0, 1)
+        fill.Size = UDim2.new(sa, 0, 1, 0)
+        value.Text = ("x%d"):format(math.floor(W.Minimum + (W.Maximum - W.Minimum) * sa + 0.5))
+    end
+    function W:SetFillColor(c) if typeof(c) == "Color3" then fill.BackgroundColor3 = c end end
+    function W:Center() frame.Position = UDim2.fromOffset(40, 82) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return W
+end
+
+function Library:CreateStatListWidget(info)
+    info = info or {}
+    local W = { Visible = true }
+    local gui = self._gui
+    if not gui then return W end
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(860, 916), Size = UDim2.fromOffset(208, 102),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local title = _label(frame, info.Name or "Stats", {
+        Position = UDim2.fromOffset(9, 6), Size = UDim2.new(1, -18, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local content = _label(frame, "", {
+        Position = UDim2.fromOffset(9, 24), Size = UDim2.new(1, -18, 1, -30), TextSize = 11,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    })
+    function W:SetVisibility(v) W.Visible = v; frame.Visible = v end
+    function W:SetText(t) title.Text = tostring(t) end
+    function W:SetLines(lines)
+        if type(lines) == "table" then content.Text = table.concat(lines, "\n")
+        else content.Text = tostring(lines or "") end
+    end
+    function W:GetBounds() return frame.AbsolutePosition, frame.AbsoluteSize end
+    function W:Center() frame.Position = UDim2.fromOffset(860, 916) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return W
+end
+
+function Library:CreateTargetIndicator(info)
+    info = info or {}
+    local Indicator = { Visible = true, _target = nil }
+    local gui = self._gui
+    if not gui then return Indicator end
+    local frame = makeOverlayFrame({
+        Position = UDim2.new(0.42, 0, 0.79, 0), Size = UDim2.fromOffset(256, 80),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local avatar = _create("ImageLabel", {
+        Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(60, 60),
+        BackgroundTransparency = 1, Image = "rbxasset://textures/ui/GuiImagePlaceholder.png", Parent = frame,
+    })
+    local name = _label(frame, "No target", { Position = UDim2.fromOffset(80, 12), Size = UDim2.new(1, -90, 0, 14), TextSize = 12, Font = I.BOLD })
+    local hpBar = _create("Frame", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 80, 1, -10), Size = UDim2.new(1, -90, 0, 10),
+        BackgroundColor3 = _theme().control, Parent = frame,
+    }, _corner(I.RADIUS.Pill) })
+    local hpFill = _create("Frame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(70, 255, 144), Parent = hpBar,
+    }, _corner(I.RADIUS.Pill) })
+    local hpValue = _label(hpBar, "100/100", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), Size = UDim2.new(1, -8, 1, 0),
+        TextSize = 10, TextXAlignment = Enum.TextXAlignment.Right,
+    })
+
+    function Indicator:SetVisibility(v) Indicator.Visible = v; frame.Visible = v end
+    function Indicator:SetText(t) name.Text = tostring(t) end
+    function Indicator:SetTarget(player)
+        if not player then
+            name.Text = "No target selected"; avatar.Image = "rbxasset://textures/ui/GuiImagePlaceholder.png"
+            hpValue.Text = "0/0"; hpFill.Size = UDim2.new(0, 0, 1, 0); return false
+        end
+        name.Text = player.Name
+        local ok, thumb = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
+        avatar.Image = (ok and thumb) or "rbxasset://textures/ui/GuiImagePlaceholder.png"
+        return true
+    end
+    function Indicator:AddItem(t) return _label(frame, t, { Position = UDim2.fromOffset(80, 28), Size = UDim2.new(1, -90, 0, 12), TextSize = 10 }, "sub") end
+    function Indicator:Center() frame.Position = UDim2.new(0.42, 0, 0.79, 0) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return Indicator
+end
+
+function Library:CreateInventoryViewer(info)
+    info = info or {}
+    local V = { Visible = true, MinimumSize = Vector2.new(336, 140) }
+    local gui = self._gui
+    if not gui then return V end
+    local frame = makeOverlayFrame({
+        Position = UDim2.fromOffset(860, 776), Size = UDim2.fromOffset(336, 140),
+        BackgroundColor3 = _theme().bg, BackgroundTransparency = 0.1, ZIndex = 150, Parent = gui,
+    }, _corner(I.RADIUS.Window))
+    _stroke(frame, 0.7)
+    local title = _label(frame, info.Name or "Inventory Viewer", {
+        Position = UDim2.fromOffset(9, 6), Size = UDim2.new(1, -18, 0, 16), TextSize = 12, Font = I.BOLD,
+    })
+    local summary = _label(frame, "0 items, $0", { Position = UDim2.fromOffset(9, 20), Size = UDim2.new(1, -18, 0, 14), TextSize = 11 }, "sub")
+    local target = _label(frame, "No target selected", { Position = UDim2.fromOffset(9, 34), Size = UDim2.new(1, -18, 0, 14), TextSize = 11 }, "sub")
+    local content = _label(frame, "", {
+        Position = UDim2.fromOffset(9, 52), Size = UDim2.new(1, -18, 1, -60), TextSize = 11,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    })
+
+    function V:SetVisibility(v) V.Visible = v; frame.Visible = v end
+    function V:SetText(t) title.Text = tostring(t) end
+    function V:SetSummary(t) summary.Text = tostring(t or "") end
+    function V:SetTarget(t) target.Text = tostring(t or "") end
+    function V:SetSections(list)
+        local lines = {}
+        for _, s in ipairs(list or {}) do
+            table.insert(lines, "[" .. tostring(s.Name or "Section") .. "]")
+            for _, e in ipairs(s.Entries or {}) do
+                table.insert(lines, "  " .. tostring(e.Name or e.DisplayName or "Item") .. (e.Amount and e.Amount > 1 and (" x" .. e.Amount) or ""))
+            end
+        end
+        content.Text = table.concat(lines, "\n")
+    end
+    function V:SetItems(list) V:SetSections({ { Name = "Items", Entries = list or {} } }) end
+    function V:Clear() content.Text = "" end
+    function V:GetBounds() return frame.AbsolutePosition, frame.AbsoluteSize end
+    function V:Center() frame.Position = UDim2.fromOffset(860, 776) end
+
+    extDestroy(function() pcall(function() frame:Destroy() end) end)
+    return V
+end
+
+----------------------------------------------------------------------------- cleanup + return
+
+Library._extCleanup = function()
+    for _, c in ipairs(ExtConnections) do
+        pcall(function() if c and c.Connected then c:Disconnect() end end)
+    end
+    table.clear(ExtConnections)
+    for _, fn in ipairs(ExtDestroyers) do
+        pcall(fn)
+    end
+    table.clear(ExtDestroyers)
+end
+
+function Library:OnExit(fn)
+    if type(fn) == "function" then
+        table.insert(ExtDestroyers, fn)
+    end
+end
+
+Library._runningAsLibrary = true
+
+return Library
